@@ -1,0 +1,632 @@
+// PROPERTY1313 × HARJOT SINGH BAINS — Collaboration platform
+// Strategy & Production by PACEWALK
+//
+// Development uses SQLite. Production should use PostgreSQL (Supabase / Neon / RDS):
+//   1. change `provider` below to "postgresql"
+//   2. set DATABASE_URL to the Postgres connection string
+//   3. run `npx prisma migrate deploy` (or `prisma db push` for a first deploy)
+// The schema deliberately avoids provider-specific features so it is portable.
+//
+// Status / type fields are plain strings (validated in src/lib/constants.ts) so the
+// sales pipeline can evolve without a database migration.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────────────────────────────────────
+// Users, sessions, security
+// ─────────────────────────────────────────────────────────────
+
+model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  name         String
+  passwordHash String
+  /// SUPER_ADMIN | ADMIN | SALES | CONTENT
+  role         String    @default("SUPER_ADMIN")
+  isActive     Boolean   @default(true)
+  lastLoginAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  sessions      Session[]
+  assignedLeads Lead[]              @relation("LeadAssignee")
+  leadNotes     LeadNote[]
+  statusChanges LeadStatusHistory[]
+  activities    LeadActivity[]
+  uploads       MediaAsset[]
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  /// SHA-256 of the random session token. The raw token only lives in the cookie.
+  tokenHash String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  ip        String?
+  userAgent String?
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+/// Fixed-window rate limiting shared across server instances.
+model RateLimit {
+  key     String   @id
+  count   Int      @default(0)
+  resetAt DateTime
+}
+
+// ─────────────────────────────────────────────────────────────
+// Site configuration & editable content
+// ─────────────────────────────────────────────────────────────
+
+/// Global settings grouped by key: general, contact, social, analytics,
+/// notifications, legal, availability, display.
+model Setting {
+  key       String   @id
+  value     Json
+  updatedAt DateTime @updatedAt
+}
+
+/// Editable copy for page sections, e.g. "home.hero", "home.process".
+model ContentBlock {
+  key       String   @id
+  data      Json
+  updatedAt DateTime @updatedAt
+}
+
+/// Per-route SEO overrides. Falls back to defaults in settings.
+model SeoEntry {
+  id          String   @id @default(cuid())
+  path        String   @unique
+  title       String?
+  description String?
+  ogImage     String?
+  canonical   String?
+  /// e.g. "index,follow" or "noindex,nofollow"
+  robots      String?
+  updatedAt   DateTime @updatedAt
+}
+
+/// Harjot, Property1313 and PACEWALK profiles (key: harjot | property1313 | pacewalk).
+model Profile {
+  id                String   @id @default(cuid())
+  key               String   @unique
+  name              String
+  title             String?
+  tagline           String?
+  shortIntro        String?
+  bio               String?
+  photoUrl          String?
+  photoAlt          String?
+  coverUrl          String?
+  websiteUrl        String?
+  instagramUrl      String?
+  /// [{ label, url }]
+  socials           Json?
+  /// string[]
+  categories        Json?
+  /// string[]
+  interests         Json?
+  /// string[] — e.g. PACEWALK capabilities
+  capabilities      Json?
+  /// string[]
+  audienceLocations Json?
+  /// Free-form extra fields (presentation style, positioning, etc.)
+  extra             Json?
+  isPlaceholder     Boolean  @default(true)
+  updatedAt         DateTime @updatedAt
+}
+
+/// Manually maintained, verifiable statistics. Never auto-generated.
+model Statistic {
+  id          String    @id @default(cuid())
+  /// harjot | property1313 | pacewalk
+  profileKey  String
+  label       String
+  value       String
+  note        String?
+  source      String?
+  lastUpdated DateTime?
+  isVisible   Boolean   @default(true)
+  sortOrder   Int       @default(0)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([profileKey])
+}
+
+// ─────────────────────────────────────────────────────────────
+// Portfolio
+// ─────────────────────────────────────────────────────────────
+
+model Category {
+  id          String    @id @default(cuid())
+  name        String
+  slug        String    @unique
+  description String?
+  sortOrder   Int       @default(0)
+  isVisible   Boolean   @default(true)
+  projects    Project[]
+  videos      Video[]
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+}
+
+/// "Who we collaborate with" cards. Links to a portfolio category for filtering.
+model Industry {
+  id                    String   @id @default(cuid())
+  name                  String
+  slug                  String   @unique
+  blurb                 String?
+  imageUrl              String?
+  portfolioCategorySlug String?
+  sortOrder             Int      @default(0)
+  isVisible             Boolean  @default(true)
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+}
+
+model Project {
+  id               String    @id @default(cuid())
+  slug             String    @unique
+  title            String
+  clientName       String?
+  location         String?
+  shootDate        DateTime?
+  year             Int?
+  harjotFeatured   Boolean   @default(true)
+  presenterLabel   String?
+  excerpt          String?
+  overview         String?
+  objective        String?
+  creativeApproach String?
+  harjotRole       String?
+  productionNotes  String?
+  /// string[]
+  deliverables     Json?
+  heroImageUrl     String?
+  heroImageAlt     String?
+  instagramUrl     String?
+  isFeatured       Boolean   @default(false)
+  isPublished      Boolean   @default(false)
+  /// Sample content created during development. Shown only while
+  /// settings.display.showPlaceholders is on; flagged on the readiness checklist.
+  isPlaceholder    Boolean   @default(false)
+  sortOrder        Int       @default(0)
+  /// Internal content approval workflow — never shown publicly.
+  /// draft | client_review | revision | approved | scheduled | published
+  approvalStatus   String    @default("draft")
+  adminNotes       String?
+  seoTitle         String?
+  seoDescription   String?
+  ogImageUrl       String?
+  publishedAt      DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  categories   Category[]
+  media        ProjectMedia[]
+  videos       Video[]
+  results      ResultMetric[]
+  testimonials Testimonial[]
+  brands       Brand[]
+}
+
+model ProjectMedia {
+  id        String   @id @default(cuid())
+  projectId String
+  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  /// gallery | bts
+  kind      String   @default("gallery")
+  url       String
+  alt       String?
+  caption   String?
+  width     Int?
+  height    Int?
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+
+  @@index([projectId])
+}
+
+model Video {
+  id             String    @id @default(cuid())
+  title          String
+  brand          String?
+  location       String?
+  description    String?
+  /// vertical | landscape
+  orientation    String    @default("vertical")
+  /// upload | youtube | vimeo | instagram
+  sourceType     String    @default("upload")
+  /// Uploaded MP4 / CDN URL
+  videoUrl       String?
+  /// YouTube / Vimeo / Instagram URL
+  externalUrl    String?
+  instagramUrl   String?
+  posterUrl      String?
+  posterAlt      String?
+  durationSec    Int?
+  harjotFeatured Boolean   @default(true)
+  isShowreel     Boolean   @default(false)
+  isFeatured     Boolean   @default(false)
+  isPublished    Boolean   @default(false)
+  isPlaceholder  Boolean   @default(false)
+  sortOrder      Int       @default(0)
+  categoryId     String?
+  category       Category? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  projectId      String?
+  project        Project?  @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([projectId])
+  @@index([isPublished, isFeatured])
+}
+
+/// Verified campaign results only. Each record documents its period and source.
+model ResultMetric {
+  id              String   @id @default(cuid())
+  projectId       String?
+  project         Project? @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  campaign        String
+  metric          String
+  value           String
+  reportingPeriod String
+  source          String?
+  isPublished     Boolean  @default(false)
+  sortOrder       Int      @default(0)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
+model Testimonial {
+  id                  String   @id @default(cuid())
+  clientName          String
+  company             String?
+  designation         String?
+  photoUrl            String?
+  logoUrl             String?
+  quote               String
+  projectId           String?
+  project             Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  /// Admin confirms written permission to publish this testimonial.
+  permissionConfirmed Boolean  @default(false)
+  isPublished         Boolean  @default(false)
+  sortOrder           Int      @default(0)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+}
+
+model Brand {
+  id                  String   @id @default(cuid())
+  name                String
+  logoUrl             String?
+  websiteUrl          String?
+  projectId           String?
+  project             Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  permissionConfirmed Boolean  @default(false)
+  isPublished         Boolean  @default(false)
+  sortOrder           Int      @default(0)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+}
+
+model Faq {
+  id          String   @id @default(cuid())
+  question    String
+  answer      String
+  /// general | commercial | production | rights
+  group       String   @default("general")
+  isPublished Boolean  @default(true)
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+/// Outreach landing pages: /collaborate/[slug]
+model LandingPage {
+  id             String   @id @default(cuid())
+  slug           String   @unique
+  audience       String
+  headline       String
+  intro          String?
+  /// string[]
+  benefits       Json?
+  /// category slugs used to pick relevant work
+  categorySlugs  Json?
+  ctaLabel       String?
+  isPublished    Boolean  @default(false)
+  seoTitle       String?
+  seoDescription String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+}
+
+// ─────────────────────────────────────────────────────────────
+// Commercial kit & media kit
+// ─────────────────────────────────────────────────────────────
+
+model CommercialPackage {
+  id                String   @id @default(cuid())
+  slug              String   @unique
+  title             String
+  tagline           String?
+  description       String?
+  idealFor          String?
+  /// string[]
+  deliverables      Json?
+  videos            String?
+  reels             String?
+  stories           String?
+  shootDuration     String?
+  harjotAppearance  String?
+  crew              String?
+  editing           String?
+  posting           String?
+  collaborationPost String?
+  /// [{ scope: organic|brand_social|website|paid_ads, duration: 30d|90d|6m|12m|custom, note }]
+  usageRights       Json?
+  turnaround        String?
+  paidAdRights      String?
+  travel            String?
+  /// string[]
+  addOns            Json?
+  showPrice         Boolean  @default(false)
+  /// e.g. "Starting from"
+  priceLabel        String?
+  /// Whole rupees. Never shown unless showPrice = true.
+  priceAmount       Int?
+  priceNote         String?
+  ctaLabel          String?
+  isPublic          Boolean  @default(true)
+  isActive          Boolean  @default(true)
+  isHighlighted     Boolean  @default(false)
+  sortOrder         Int      @default(0)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  leads Lead[]
+}
+
+model MediaKitDownload {
+  id          String   @id @default(cuid())
+  leadId      String?
+  lead        Lead?    @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  name        String?
+  company     String?
+  designation String?
+  email       String?
+  phone       String?
+  brand       String?
+  website     String?
+  utmSource   String?
+  utmMedium   String?
+  utmCampaign String?
+  utmContent  String?
+  utmTerm     String?
+  referrer    String?
+  landingPage String?
+  /// SHA-256 of the one-time download token
+  tokenHash   String?  @unique
+  downloadedAt DateTime?
+  createdAt   DateTime @default(now())
+}
+
+// ─────────────────────────────────────────────────────────────
+// Lead CRM
+// ─────────────────────────────────────────────────────────────
+
+model Lead {
+  id                String    @id @default(cuid())
+  /// Human-friendly enquiry ID, e.g. P13-260915-7KQ4
+  code              String    @unique
+  /// collaboration | commercial | media_kit | contact | agency | whatsapp
+  type              String
+  /// See LEAD_STATUSES in src/lib/constants.ts
+  status            String    @default("new")
+  name              String
+  company           String?
+  designation       String?
+  phone             String?
+  whatsapp          String?
+  email             String?
+  instagram         String?
+  website           String?
+  industry          String?
+  brand             String?
+  projectName       String?
+  location          String?
+  shootLocation     String?
+  collaborationType String?
+  /// single_reel | single_project | monthly | multi_video | long_term | custom
+  campaignScope     String?
+  budget            String?
+  preferredDate     String?
+  timeline          String?
+  /// string[]
+  deliverables      Json?
+  goals             String?
+  message           String?
+  consent           Boolean   @default(false)
+  consentAt         DateTime?
+  packageId         String?
+  package           CommercialPackage? @relation(fields: [packageId], references: [id], onDelete: SetNull)
+
+  // Attribution
+  utmSource   String?
+  utmMedium   String?
+  utmCampaign String?
+  utmContent  String?
+  utmTerm     String?
+  referrer    String?
+  landingPage String?
+  sourcePage  String?
+  userAgent   String?
+
+  // Pipeline
+  assignedToId String?
+  assignedTo   User?     @relation("LeadAssignee", fields: [assignedToId], references: [id], onDelete: SetNull)
+  followUpAt   DateTime?
+  shootDate    DateTime?
+  isSpam       Boolean   @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  notes          LeadNote[]
+  statusHistory  LeadStatusHistory[]
+  attachments    LeadAttachment[]
+  activities     LeadActivity[]
+  mediaKitEvents MediaKitDownload[]
+  emails         EmailLog[]
+  quotations     Quotation[]
+
+  @@index([status])
+  @@index([type])
+  @@index([createdAt])
+  @@index([utmCampaign])
+}
+
+model LeadNote {
+  id        String   @id @default(cuid())
+  leadId    String
+  lead      Lead     @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  authorId  String?
+  author    User?    @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  body      String
+  createdAt DateTime @default(now())
+
+  @@index([leadId])
+}
+
+model LeadStatusHistory {
+  id          String   @id @default(cuid())
+  leadId      String
+  lead        Lead     @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  fromStatus  String?
+  toStatus    String
+  changedById String?
+  changedBy   User?    @relation(fields: [changedById], references: [id], onDelete: SetNull)
+  note        String?
+  createdAt   DateTime @default(now())
+
+  @@index([leadId])
+}
+
+/// Files uploaded with a collaboration request. Stored privately; admin-only access.
+model LeadAttachment {
+  id         String   @id @default(cuid())
+  leadId     String
+  lead       Lead     @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  filename   String
+  storageKey String
+  mimeType   String
+  size       Int
+  createdAt  DateTime @default(now())
+
+  @@index([leadId])
+}
+
+model LeadActivity {
+  id        String   @id @default(cuid())
+  leadId    String
+  lead      Lead     @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  /// created | status | note | follow_up | assigned | email | call | whatsapp
+  type      String
+  detail    String?
+  actorId   String?
+  actor     User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  createdAt DateTime @default(now())
+
+  @@index([leadId])
+}
+
+/// Anonymous conversion events that cannot become a lead on their own
+/// (e.g. WhatsApp clicks). Used for dashboard attribution only.
+model TrackedEvent {
+  id          String   @id @default(cuid())
+  type        String
+  path        String?
+  label       String?
+  utmSource   String?
+  utmMedium   String?
+  utmCampaign String?
+  referrer    String?
+  createdAt   DateTime @default(now())
+
+  @@index([type, createdAt])
+}
+
+model EmailLog {
+  id        String   @id @default(cuid())
+  to        String
+  subject   String
+  template  String
+  /// sent | skipped | failed
+  status    String
+  error     String?
+  leadId    String?
+  lead      Lead?    @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  createdAt DateTime @default(now())
+}
+
+// ─────────────────────────────────────────────────────────────
+// Media library
+// ─────────────────────────────────────────────────────────────
+
+model MediaAsset {
+  id           String   @id @default(cuid())
+  /// image | video | pdf | logo | document
+  kind         String
+  filename     String
+  storageKey   String   @unique
+  url          String
+  mimeType     String
+  size         Int
+  width        Int?
+  height       Int?
+  alt          String?
+  title        String?
+  caption      String?
+  uploadedById String?
+  uploadedBy   User?    @relation(fields: [uploadedById], references: [id], onDelete: SetNull)
+  createdAt    DateTime @default(now())
+}
+
+// ─────────────────────────────────────────────────────────────
+// Future-ready: quotations (schema only — no UI in v1)
+// ─────────────────────────────────────────────────────────────
+
+model Quotation {
+  id            String    @id @default(cuid())
+  number        String    @unique
+  leadId        String?
+  lead          Lead?     @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  clientName    String
+  campaign      String?
+  /// [{ description, qty, rate, amount }]
+  lineItems     Json?
+  subtotal      Int       @default(0)
+  gstRate       Float     @default(18)
+  gstAmount     Int       @default(0)
+  travelCharges Int       @default(0)
+  /// [{ description, amount }]
+  addOns        Json?
+  total         Int       @default(0)
+  terms         String?
+  validUntil    DateTime?
+  /// draft | sent | accepted | expired | declined
+  status        String    @default("draft")
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+}
